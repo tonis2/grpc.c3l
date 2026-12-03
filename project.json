@@ -1,0 +1,15 @@
+{
+	"langrev": "1",
+	"version": "0.1.0",
+	"authors": ["Tonis"],
+	"warnings": ["no-unused"],
+	"sources": ["src/**"],
+	"test-sources": ["test/**"],
+	"output": "build",
+	"opt": "O0",
+	"targets": {
+		"grpc": {
+			"type": "static-lib"
+		}
+	}
+}

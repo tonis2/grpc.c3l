@@ -1,0 +1,16 @@
+{
+	"provides": "grpc",
+	"version": "0.1.0",
+	"authors": ["Tonis"],
+	"langrev": "1",
+	"sources": ["src/**"],
+	"dependencies": [],
+	"targets": {
+		"linux-x64": {},
+		"linux-aarch64": {},
+		"android-aarch64": {},
+		"macos-aarch64": {},
+		"macos-x64": {},
+		"windows-x64": {}
+	}
+}
