@@ -17,6 +17,7 @@ excuse
 	CONNECTION_CLOSED,
 	TIMEOUT,
 	HEADER_NOT_FOUND,
+	RPC_STATUS_ERROR,
 }
 
 <* Standard gRPC status codes (0..16). *>

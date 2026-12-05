@@ -4,12 +4,16 @@
 	"authors": ["Tonis"],
 	"warnings": ["no-unused"],
 	"sources": ["src/**"],
-	"test-sources": ["test/**"],
+	"test-sources": ["test/**", "tools/proto_gen.c3"],
 	"output": "build",
 	"opt": "O0",
 	"targets": {
 		"grpc": {
 			"type": "static-lib"
+		},
+		"proto-gen": {
+			"type": "executable",
+			"sources-override": ["tools/proto_gen.c3"]
 		}
 	}
 }

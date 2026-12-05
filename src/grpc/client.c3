@@ -2,7 +2,7 @@
  gRPC over HTTP/2 client supporting blocking unary, async unary, and bidirectional streaming RPCs.
 *>
 module grpc;
-import grpc::h2, grpc::transport, std::collections::list, std::io, std::time, std::time::clock;
+import grpc::h2, grpc::pb, grpc::transport, std::collections::list, std::io, std::time, std::time::clock;
 
 <* Completed response from a unary gRPC call. Owned by the allocator passed to unary()/poll_unary(). *>
 struct UnaryResponse
@@ -517,4 +517,29 @@ fn UnaryResponse? GrpcClient.unary(&self, String full_method, char[] req_payload
 		}
 		return res;
 	}
+}
+
+<*
+ Perform a typed blocking unary RPC for Protobuf-tagged request and response structs.
+
+ @param [&inout] client : "Connected GrpcClient"
+ @param [in] full_method : "Full gRPC path starting with '/'"
+ @param [&in] req : "Request struct tagged with @PbField/@PbOneof"
+ @param [&inout] allocator : "Owns decoded response allocations"
+ @param timeout_ms : "Total RPC deadline in milliseconds"
+ @require pb::is_message(Req) && pb::is_message(Resp) : "Req and Resp must be Protobuf struct types"
+ @require full_method.len > 1 && full_method[0] == '/' : "Method path must start with '/'"
+ @require timeout_ms > 0 : "Timeout must be positive"
+
+ @return "Decoded response struct; caller frees via pb::free_msg(allocator, &resp)"
+ @return? RPC_STATUS_ERROR, CONNECTION_CLOSED, TIMEOUT, COMPRESSION_UNSUPPORTED, MESSAGE_TOO_LARGE, pb::TRUNCATED, pb::INVALID_VARINT, pb::INVALID_TAG, pb::INVALID_WIRE_TYPE, pb::DEPTH_LIMIT_EXCEEDED
+*>
+fn Resp? unary_call(GrpcClient* client, String full_method, Req* req, Allocator allocator, long timeout_ms = 5000) <Req, Resp>
+{
+	char[] req_bytes = pb::marshal_msg{Req}(allocator, req);
+	defer if (req_bytes.len > 0) alloc::free(allocator, req_bytes.ptr);
+	UnaryResponse resp = client.unary(full_method, req_bytes, allocator, timeout_ms)!;
+	defer resp.free(allocator);
+	if (resp.status != StatusCode.OK) return RPC_STATUS_ERROR~;
+	return pb::decode{Resp}(resp.payload, allocator);
 }
