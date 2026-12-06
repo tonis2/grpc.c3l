@@ -5,7 +5,7 @@
  - `<stem>_pb.c3`   : C3 0.8.x structs/constsets tagged with `@PbField`/`@PbSint`/`@PbFixed`/`@PbOneof`
                       and thin methods delegating to `grpc::pb` compile-time reflection macros
  - `<stem>_grpc.c3` : Service route constants and typed unary/bidi client helpers
- - `proto_gen.js`   : Zero-dependency ES module codec compatible with both fastjs and Node.js
+ - `proto_gen.js`   : ES module codec backed by fastjs's native BinaryWriter and BinaryReader
 
  Run standalone:
    c3c compile-run tools/proto_gen.c3 -- path/to/schema.proto --c3-out gen/ --c3-module myschema
@@ -49,7 +49,7 @@ enum ScalarKind : char (
 	FIXED32  { "fixed32",  "uint",   "@PbFixed", "fixed32",  "fixed32",  "0",                 5, true  },
 	FIXED64  { "fixed64",  "ulong",  "@PbFixed", "fixed64",  "fixed64",  "0",                 1, true  },
 	SFIXED32 { "sfixed32", "int",    "@PbFixed", "sfixed32", "sfixed32", "0",                 5, true  },
-	SFIXED64 { "sfixed64", "long",   "@PbFixed", "fixed64",  "sfixed64", "0",                 1, true  },
+	SFIXED64 { "sfixed64", "long",   "@PbFixed", "sfixed64", "sfixed64", "0",                 1, true  },
 	BOOL     { "bool",     "bool",   "@PbField", "varint32", "bool",     "false",             0, true  },
 	STRING   { "string",   "String", "@PbField", "string",   "string",   "''",                2, false },
 	BYTES    { "bytes",    "char[]", "@PbField", "bytes",    "bytes",    "new Uint8Array(0)", 2, false },
@@ -1023,214 +1023,10 @@ fn String gen_c3_grpc(
 	return view.copy(allocator);
 }
 
-<* Embedded zero-dependency ES module runtime compatible with fastjs and Node.js. *>
-const String JS_RUNTIME = `// Generated Protobuf v3 codec & gRPC paths (zero-dependency, fastjs + Node.js compatible).
-// Avoids BigInt and TextEncoder/TextDecoder so it runs identically in three.c3 (fastjs) and Node.js.
-
-class PbWriter {
-	constructor(cap = 64) {
-		this.buf = new Uint8Array(cap);
-		this.dv = new DataView(this.buf.buffer);
-		this.pos = 0;
-	}
-	grow(need) {
-		if (this.pos + need <= this.buf.length) return;
-		let cap = this.buf.length;
-		while (cap < this.pos + need) cap *= 2;
-		const next = new Uint8Array(cap);
-		next.set(this.buf.subarray(0, this.pos));
-		this.buf = next;
-		this.dv = new DataView(this.buf.buffer);
-	}
-	u8(b) { this.grow(1); this.buf[this.pos++] = b & 0xFF; }
-	varint32(v) {
-		v = v >>> 0;
-		this.grow(5);
-		while (v >= 0x80) {
-			this.buf[this.pos++] = (v & 0x7F) | 0x80;
-			v >>>= 7;
-		}
-		this.buf[this.pos++] = v;
-	}
-	varint64(val) {
-		// Handles signed negative and unsigned up to 2^53-1 without BigInt.
-		let neg = val < 0;
-		let lo, hi;
-		if (neg) {
-			const abs = -val;
-			lo = (abs % 0x100000000) >>> 0;
-			hi = Math.floor(abs / 0x100000000) >>> 0;
-			// Two's complement 64-bit negation: (~lo + 1), (~hi + carry)
-			lo = ((~lo) + 1) >>> 0;
-			hi = ((~hi) + (lo === 0 ? 1 : 0)) >>> 0;
-		} else {
-			lo = (val % 0x100000000) >>> 0;
-			hi = Math.floor(val / 0x100000000) >>> 0;
-		}
-		this.grow(10);
-		while (hi > 0 || lo >= 0x80) {
-			this.buf[this.pos++] = (lo & 0x7F) | 0x80;
-			lo = ((lo >>> 7) | (hi << 25)) >>> 0;
-			hi = hi >>> 7;
-		}
-		this.buf[this.pos++] = lo;
-	}
-	zigzag32(v) { this.varint32(((v << 1) ^ (v >> 31)) >>> 0); }
-	zigzag64(v) { this.varint64(v < 0 ? (-v * 2 - 1) : (v * 2)); }
-	tag(field, wire) { this.varint32((field << 3) | wire); }
-	fixed32(v) { this.grow(4); this.dv.setUint32(this.pos, v >>> 0, true); this.pos += 4; }
-	sfixed32(v) { this.grow(4); this.dv.setInt32(this.pos, v | 0, true); this.pos += 4; }
-	float32(v) { this.grow(4); this.dv.setFloat32(this.pos, v, true); this.pos += 4; }
-	float64(v) { this.grow(8); this.dv.setFloat64(this.pos, v, true); this.pos += 8; }
-	fixed64(v) {
-		const lo = (v % 0x100000000) >>> 0;
-		const hi = Math.floor(v / 0x100000000) >>> 0;
-		this.grow(8);
-		this.dv.setUint32(this.pos, lo, true);
-		this.dv.setUint32(this.pos + 4, hi, true);
-		this.pos += 8;
-	}
-	bytes(arr) {
-		this.varint32(arr.length);
-		this.grow(arr.length);
-		this.buf.set(arr, this.pos);
-		this.pos += arr.length;
-	}
-	string(str) {
-		const enc = utf8Encode(str);
-		this.bytes(enc);
-	}
-	finish() { return this.buf.slice(0, this.pos); }
-}
-
-class PbReader {
-	constructor(bytes) {
-		this.buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-		this.dv = new DataView(this.buf.buffer, this.buf.byteOffset, this.buf.byteLength);
-		this.pos = 0;
-		this.end = this.buf.length;
-	}
-	eof() { return this.pos >= this.end; }
-	varintParts() {
-		let lo = 0, hi = 0, shift = 0;
-		for (let i = 0; i < 10; i++) {
-			if (this.pos >= this.end) throw new Error('protobuf truncated varint');
-			const b = this.buf[this.pos++];
-			const v = b & 0x7F;
-			if (shift < 28) {
-				lo = (lo | (v << shift)) >>> 0;
-			} else if (shift === 28) {
-				lo = (lo | ((v & 0x0F) << 28)) >>> 0;
-				hi = (hi | (v >>> 4)) >>> 0;
-			} else {
-				hi = (hi | (v << (shift - 32))) >>> 0;
-			}
-			if ((b & 0x80) === 0) return [lo >>> 0, hi >>> 0];
-			shift += 7;
-		}
-		throw new Error('protobuf invalid varint');
-	}
-	uint32() { return this.varintParts()[0] >>> 0; }
-	int32() { return this.varintParts()[0] | 0; }
-	uint64() { const [lo, hi] = this.varintParts(); return hi * 0x100000000 + lo; }
-	int64() {
-		const [lo, hi] = this.varintParts();
-		if (hi & 0x80000000) {
-			const nlo = ((~lo) + 1) >>> 0;
-			const nhi = ((~hi) + (nlo === 0 ? 1 : 0)) >>> 0;
-			return -(nhi * 0x100000000 + nlo);
-		}
-		return hi * 0x100000000 + lo;
-	}
-	sint32() { const v = this.uint32(); return (v >>> 1) ^ -(v & 1); }
-	sint64() {
-		const v = this.uint64();
-		return (v % 2 === 1) ? -((v + 1) / 2) : (v / 2);
-	}
-	bool() { const [lo, hi] = this.varintParts(); return lo !== 0 || hi !== 0; }
-	fixed32() { const v = this.dv.getUint32(this.pos, true); this.pos += 4; return v; }
-	sfixed32() { const v = this.dv.getInt32(this.pos, true); this.pos += 4; return v; }
-	float32() { const v = this.dv.getFloat32(this.pos, true); this.pos += 4; return v; }
-	float64() { const v = this.dv.getFloat64(this.pos, true); this.pos += 8; return v; }
-	fixed64() {
-		const lo = this.dv.getUint32(this.pos, true);
-		const hi = this.dv.getUint32(this.pos + 4, true);
-		this.pos += 8;
-		return hi * 0x100000000 + lo;
-	}
-	sfixed64() {
-		const lo = this.dv.getUint32(this.pos, true);
-		const hi = this.dv.getInt32(this.pos + 4, true);
-		this.pos += 8;
-		return hi * 0x100000000 + lo;
-	}
-	bytes() {
-		const len = this.uint32();
-		if (this.pos + len > this.end) throw new Error('protobuf truncated bytes');
-		const out = this.buf.slice(this.pos, this.pos + len);
-		this.pos += len;
-		return out;
-	}
-	string() {
-		const len = this.uint32();
-		if (this.pos + len > this.end) throw new Error('protobuf truncated string');
-		const s = utf8Decode(this.buf, this.pos, this.pos + len);
-		this.pos += len;
-		return s;
-	}
-	subreader() {
-		const len = this.uint32();
-		if (this.pos + len > this.end) throw new Error('protobuf truncated submessage');
-		const sub = new PbReader(this.buf.subarray(this.pos, this.pos + len));
-		this.pos += len;
-		return sub;
-	}
-	skip(wire) {
-		if (wire === 0) { this.varintParts(); return; }
-		if (wire === 1) { this.pos += 8; return; }
-		if (wire === 2) { const len = this.uint32(); this.pos += len; return; }
-		if (wire === 5) { this.pos += 4; return; }
-		throw new Error('protobuf unsupported wire type ' + wire);
-	}
-}
-
-function utf8Encode(str) {
-	const out = [];
-	for (let i = 0; i < str.length; i++) {
-		let cp = str.charCodeAt(i);
-		if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < str.length) {
-			const lo = str.charCodeAt(++i);
-			cp = ((cp - 0xD800) << 10) + (lo - 0xDC00) + 0x10000;
-		}
-		if (cp < 0x80) out.push(cp);
-		else if (cp < 0x800) out.push(0xC0 | (cp >> 6), 0x80 | (cp & 0x3F));
-		else if (cp < 0x10000) out.push(0xE0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F));
-		else out.push(0xF0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3F), 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F));
-	}
-	return new Uint8Array(out);
-}
-
-function utf8Decode(buf, start, end) {
-	let out = '';
-	let i = start;
-	while (i < end) {
-		const b0 = buf[i++];
-		if (b0 < 0x80) {
-			out += String.fromCharCode(b0);
-		} else if ((b0 & 0xE0) === 0xC0 && i < end) {
-			const cp = ((b0 & 0x1F) << 6) | (buf[i++] & 0x3F);
-			out += String.fromCharCode(cp);
-		} else if ((b0 & 0xF0) === 0xE0 && i + 1 < end) {
-			const cp = ((b0 & 0x0F) << 12) | ((buf[i++] & 0x3F) << 6) | (buf[i++] & 0x3F);
-			out += String.fromCharCode(cp);
-		} else if ((b0 & 0xF8) === 0xF0 && i + 2 < end) {
-			let cp = ((b0 & 0x07) << 18) | ((buf[i++] & 0x3F) << 12) | ((buf[i++] & 0x3F) << 6) | (buf[i++] & 0x3F);
-			cp -= 0x10000;
-			out += String.fromCharCode(0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF));
-		}
-	}
-	return out;
-}
+<* Embedded runtime binding PbWriter/PbReader to fastjs's native BinaryWriter and BinaryReader. *>
+const String JS_RUNTIME = `// Generated Protobuf v3 codec & gRPC paths (fastjs native BinaryWriter/BinaryReader).
+const PbWriter = BinaryWriter;
+const PbReader = BinaryReader;
 `;
 
 fn String js_default_value(ProtoFile* pf, FieldDef* f) @local
@@ -1363,7 +1159,7 @@ fn void emit_js_read_field(DString* out, ProtoFile* pf, FieldDef* f, String ind)
 }
 
 <*
- Generate zero-dependency ES module JS codec (fastjs and Node.js compatible).
+ Generate ES module JS codec backed by fastjs's native BinaryWriter and BinaryReader.
 
  @param [&in] pf : "Parsed ProtoFile AST"
  @param [&inout] allocator : "Owns the returned generated JS source string"
@@ -1729,4 +1525,48 @@ fn void reject_proto2_and_malformed_input()
 	test::@error(proto_gen::parse_proto("syntax = \"proto2\";", mem), proto_gen::UNSUPPORTED_SYNTAX);
 	test::@error(proto_gen::parse_proto("message Broken { string x = 1", mem), proto_gen::UNEXPECTED_EOF);
 	test::@error(proto_gen::parse_proto("/* unterminated comment", mem), proto_gen::SYNTAX_ERROR);
+}
+
+fn void gen_js_uses_native_binary_codec()
+{
+	String src = `
+		syntax = "proto3";
+		package demo.v1;
+		message AllScalars {
+			double f_double = 1;
+			float f_float = 2;
+			int32 f_int32 = 3;
+			int64 f_int64 = 4;
+			uint32 f_uint32 = 5;
+			uint64 f_uint64 = 6;
+			sint32 f_sint32 = 7;
+			sint64 f_sint64 = 8;
+			fixed32 f_fixed32 = 9;
+			fixed64 f_fixed64 = 10;
+			sfixed32 f_sfixed32 = 11;
+			sfixed64 f_sfixed64 = 12;
+			bool f_bool = 13;
+			string f_string = 14;
+			bytes f_bytes = 15;
+			repeated sfixed64 r_sfixed64 = 16;
+		}
+	`;
+
+	ProtoFile pf = proto_gen::parse_proto(src, mem)!!;
+	defer pf.free();
+
+	String js = proto_gen::gen_js(&pf, mem);
+	defer js.free(mem);
+
+	test::@check(js.contains("const PbWriter = BinaryWriter;"), "binds PbWriter to BinaryWriter");
+	test::@check(js.contains("const PbReader = BinaryReader;"), "binds PbReader to BinaryReader");
+	test::@check(!js.contains("class PbWriter"), "must not emit pure-JS PbWriter");
+	test::@check(!js.contains("class PbReader"), "must not emit pure-JS PbReader");
+	test::@check(!js.contains("utf8Encode"), "must not emit pure-JS utf8Encode");
+	test::@check(!js.contains("utf8Decode"), "must not emit pure-JS utf8Decode");
+	test::@check(js.contains("w.sfixed64(msg.f_sfixed64)"), "sfixed64 must use writer.sfixed64");
+	test::@check(js.contains("pw.sfixed64(msg.r_sfixed64[i]"), "repeated sfixed64 must use writer.sfixed64");
+	test::@check(js.contains("msg.f_sfixed64 = r.sfixed64()"), "sfixed64 must use reader.sfixed64");
+	test::@check(js.contains("r.subreader()"), "packed repeated fields must use reader.subreader");
+	test::@check(js.contains("r.skip(wire)"), "unknown fields must use reader.skip");
 }

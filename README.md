@@ -8,7 +8,7 @@ Standalone standard gRPC (Protobuf v3 + HTTP/2 + TLS 1.3) library for C3 0.8.x.
 - **`grpc::h2`** (`src/h2/`): RFC 7541 HPACK (static table, dynamic table, full Appendix B Huffman codec), RFC 9113 frame codec, and non-blocking `H2Conn` state machine with flow control and `CONTINUATION` reassembly.
 - **`grpc::transport`** (`src/transport/`): `Transport` interface, non-blocking `TcpTransport` / `TcpListener` (`TCP_NODELAY`, `MSG_NOSIGNAL`/`SO_NOSIGPIPE`, h2c prior knowledge), and `TlsConfig` / `TlsTransport` (TLS 1.3 + TLS 1.2 + ALPN `"h2"` + SNI/X.509 verification backed by statically linked Mbed TLS 3.6.x via `lib/<target>/libgrpc_tls.a`).
 - **`grpc`** (`src/grpc/`): 5-byte gRPC Length-Prefixed-Message framing, status codes, percent-encoded `grpc-message`, `GrpcClient` (blocking unary, async unary, typed `grpc::unary_call`, bidirectional streaming), and multi-client `GrpcServer`.
-- **`tools/proto_gen.c3`**: Pure-C3 zero-dependency proto3 code generator producing tagged C3 0.8.x (`<name>_pb.c3`, `<name>_grpc.c3`) and ES module JS (`proto_gen.js`, compatible with both Node.js and `fastjs` without `BigInt` or `TextEncoder`).
+- **`tools/proto_gen.c3`**: Pure-C3 zero-dependency proto3 code generator producing tagged C3 0.8.x (`<name>_pb.c3`, `<name>_grpc.c3`) and ES module JS (`proto_gen.js`, backed by `fastjs`'s native `BinaryWriter` and `BinaryReader`).
 
 ## Usage
 
