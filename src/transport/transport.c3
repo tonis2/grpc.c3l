@@ -12,6 +12,12 @@ excuse
 	IO_ERROR,
 	CONNECT_FAILED,
 	LISTEN_FAILED,
+	TLS_CONFIG_FAILED,
+	TLS_HANDSHAKE_FAILED,
+	TLS_VERIFY_FAILED,
+	TLS_ALPN_MISMATCH,
+	TLS_UNSUPPORTED,
+	TLS_ERROR,
 }
 
 <* Readiness bitmask returned by Transport.poll(). *>

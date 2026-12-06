@@ -47,8 +47,14 @@ struct GrpcClient
 	Allocator allocator;
 	<* Underlying HTTP/2 connection state machine. *>
 	H2Conn conn;
-	<* Non-null only when created by connect_tcp(); closed and freed on free(). *>
+	<* Non-null only when created by connect_tcp() or connect_tls(); closed and freed on free(). *>
 	TcpTransport* owned_tcp;
+	<* Non-null only when created by connect_tls(); closed and freed before owned_tls_cfg on free(). *>
+	TlsTransport* owned_tls @feat(GRPC_TLS);
+	<* Non-null only when created by connect_tls(); freed after owned_tls on free(). *>
+	TlsConfig* owned_tls_cfg @feat(GRPC_TLS);
+	<* Fixed buffer holding the last connect/TLS error detail (survives failed connect_tls). *>
+	char[transport::TLS_ERR_BUF_SIZE] err_buf;
 	<* Target :authority header (e.g. "127.0.0.1:50051"). Owned by allocator. *>
 	String authority;
 	<* Target :scheme header ("http" or "https"). Owned by allocator. *>
@@ -72,11 +78,24 @@ fn void GrpcClient.init(&self, Allocator allocator, Transport tx, String authori
 {
 	self.allocator = allocator;
 	self.owned_tcp = null;
+	$if $feat(GRPC_TLS):
+		self.owned_tls = null;
+		self.owned_tls_cfg = null;
+	$endif
+	self.err_buf[0] = 0;
 	self.authority = authority.copy(allocator);
 	self.scheme = scheme.copy(allocator);
 	self.max_message_size = DEFAULT_MAX_MESSAGE_SIZE;
 	self.streams.init(allocator);
 	self.conn.init(allocator, tx, CLIENT);
+}
+
+<* Copy an error string into GrpcClient.err_buf. *>
+fn void set_client_err(GrpcClient* c, String msg) @local
+{
+	sz n = msg.len < c.err_buf.len - 1 ? msg.len : c.err_buf.len - 1;
+	if (n > 0) mem::copy(&c.err_buf[0], msg.ptr, n);
+	c.err_buf[n] = 0;
 }
 
 <*
@@ -93,6 +112,7 @@ fn void GrpcClient.init(&self, Allocator allocator, Transport tx, String authori
 *>
 fn void? GrpcClient.connect_tcp(&self, Allocator allocator, String host, int port, long timeout_ms = 5000)
 {
+	*self = {};
 	TcpTransport* tcp = alloc::new(allocator, TcpTransport);
 	defer catch alloc::free(allocator, tcp);
 	*tcp = transport::tcp_connect(host, port, timeout_ms)!;
@@ -105,12 +125,105 @@ fn void? GrpcClient.connect_tcp(&self, Allocator allocator, String host, int por
 	self.owned_tcp = tcp;
 }
 
+<*
+ Connect to a gRPC server over TLS (TLS 1.3 preferred, TLS 1.2 fallback, ALPN "h2").
+ Call free() when done. On failure, last_error() holds the detailed TLS failure reason.
+
+ @param [&inout] allocator : "Owns TCP/TLS transports, TLS config, and all client buffers"
+ @param [in] host : "Server hostname or IP address"
+ @param port : "Server TCP port"
+ @param tls_opts : "TLS verification, SNI, ALPN, and root CA options"
+ @param timeout_ms : "Combined TCP connect + TLS handshake timeout in milliseconds"
+ @require host.len > 0 : "Host must not be empty"
+ @require port > 0 && port <= 65535 : "Port out of range"
+ @require timeout_ms > 0 : "Timeout must be positive"
+
+ @return? transport::CONNECT_FAILED, transport::IO_ERROR, transport::TLS_CONFIG_FAILED, transport::TLS_VERIFY_FAILED, transport::TLS_ALPN_MISMATCH, transport::TLS_HANDSHAKE_FAILED, transport::TLS_UNSUPPORTED, transport::EOF
+*>
+fn void? GrpcClient.connect_tls(
+	&self,
+	Allocator allocator,
+	String host,
+	int port,
+	TlsClientOptions tls_opts = {},
+	long timeout_ms = 5000)
+{
+	*self = {};
+	$if $feat(GRPC_TLS):
+		Clock start = clock::now();
+
+		TlsConfig* cfg = alloc::new(allocator, TlsConfig);
+		defer catch alloc::free(allocator, cfg);
+		if (catch err = cfg.init_client(tls_opts))
+		{
+			set_client_err(self, cfg.last_error());
+			return err~;
+		}
+		defer catch cfg.free();
+
+		TcpTransport* tcp = alloc::new(allocator, TcpTransport);
+		defer catch alloc::free(allocator, tcp);
+		*tcp = transport::tcp_connect(host, port, timeout_ms)!;
+		defer catch tcp.close();
+
+		String sni = tls_opts.server_name.len > 0 ? tls_opts.server_name : host;
+		String alpn = tls_opts.alpn.len > 0 ? tls_opts.alpn : transport::DEFAULT_TLS_ALPN;
+
+		TlsTransport* tls = alloc::new(allocator, TlsTransport);
+		defer catch alloc::free(allocator, tls);
+		if (catch err = tls.init(cfg, tcp, sni, alpn))
+		{
+			set_client_err(self, tls.last_error());
+			return err~;
+		}
+		defer catch tls.free();
+
+		long remain = timeout_ms - start.to_now().to_ms();
+		if (remain <= 0) remain = 1;
+		if (catch err = tls.handshake(remain))
+		{
+			set_client_err(self, tls.last_error());
+			return err~;
+		}
+
+		String auth = string::format(allocator, "%s:%d", host, port);
+		defer auth.free(allocator);
+
+		self.init(allocator, tls, auth, "https");
+		self.owned_tcp = tcp;
+		self.owned_tls = tls;
+		self.owned_tls_cfg = cfg;
+	$else
+		(void)allocator;
+		(void)host;
+		(void)port;
+		(void)tls_opts;
+		(void)timeout_ms;
+		set_client_err(self, "TLS support is disabled; rebuild with -D GRPC_TLS");
+		return transport::TLS_UNSUPPORTED~;
+	$endif
+}
+
 <* Close the connection and release all client memory. *>
 fn void GrpcClient.free(&self)
 {
 	foreach (&s : self.streams) free_client_stream(s, self.allocator);
 	self.streams.free();
 	self.conn.free();
+	$if $feat(GRPC_TLS):
+		if (self.owned_tls)
+		{
+			self.owned_tls.free();
+			alloc::free(self.allocator, self.owned_tls);
+			self.owned_tls = null;
+		}
+		if (self.owned_tls_cfg)
+		{
+			self.owned_tls_cfg.free();
+			alloc::free(self.allocator, self.owned_tls_cfg);
+			self.owned_tls_cfg = null;
+		}
+	$endif
 	if (self.owned_tcp)
 	{
 		self.owned_tcp.close();
@@ -119,6 +232,36 @@ fn void GrpcClient.free(&self)
 	}
 	if (self.authority.len > 0) self.authority.free(self.allocator);
 	if (self.scheme.len > 0) self.scheme.free(self.allocator);
+}
+
+<* Return the last TLS/connect error detail captured by connect_tls(). Borrowed from self. *>
+fn String GrpcClient.last_error(&self)
+{
+	foreach (i, c : self.err_buf)
+	{
+		if (c == 0) return i > 0 ? (String)self.err_buf[:i] : "";
+	}
+	return (String)self.err_buf[..];
+}
+
+<* Return the negotiated TLS version (e.g. "TLSv1.3"), or empty for cleartext connections. *>
+fn String GrpcClient.tls_version(&self)
+{
+	$if $feat(GRPC_TLS):
+		return self.owned_tls != null ? self.owned_tls.version() : "";
+	$else
+		return "";
+	$endif
+}
+
+<* Return the negotiated ALPN protocol (e.g. "h2"), or empty for cleartext connections. *>
+fn String GrpcClient.tls_alpn(&self)
+{
+	$if $feat(GRPC_TLS):
+		return self.owned_tls != null ? self.owned_tls.alpn() : "";
+	$else
+		return "";
+	$endif
 }
 
 <* Return true when the underlying HTTP/2 connection is closed. *>

@@ -1,12 +1,12 @@
 # grpc.c3l
 
-Standalone, zero-dependency standard gRPC (Protobuf v3 + HTTP/2) library for C3 0.8.x.
+Standalone standard gRPC (Protobuf v3 + HTTP/2 + TLS 1.3) library for C3 0.8.x.
 
 ## Layers
 
 - **`grpc::pb`** (`src/protobuf/`): Protobuf v3 wire primitives, growable `PbEncoder`, zero-copy slice `PbDecoder`, and compile-time reflection codec macros (`@PbField`, `@PbSint`, `@PbFixed`, `@PbOneof`, `pb::encode`, `pb::marshal`, `pb::decode`, `pb::free_msg`).
 - **`grpc::h2`** (`src/h2/`): RFC 7541 HPACK (static table, dynamic table, full Appendix B Huffman codec), RFC 9113 frame codec, and non-blocking `H2Conn` state machine with flow control and `CONTINUATION` reassembly.
-- **`grpc::transport`** (`src/transport/`): `Transport` interface plus non-blocking `TcpTransport` / `TcpListener` (`TCP_NODELAY`, `MSG_NOSIGNAL`/`SO_NOSIGPIPE`, h2c prior knowledge; pluggable seam for TLS + ALPN `"h2"`).
+- **`grpc::transport`** (`src/transport/`): `Transport` interface, non-blocking `TcpTransport` / `TcpListener` (`TCP_NODELAY`, `MSG_NOSIGNAL`/`SO_NOSIGPIPE`, h2c prior knowledge), and `TlsConfig` / `TlsTransport` (TLS 1.3 + TLS 1.2 + ALPN `"h2"` + SNI/X.509 verification backed by statically linked Mbed TLS 3.6.x via `lib/<target>/libgrpc_tls.a`).
 - **`grpc`** (`src/grpc/`): 5-byte gRPC Length-Prefixed-Message framing, status codes, percent-encoded `grpc-message`, `GrpcClient` (blocking unary, async unary, typed `grpc::unary_call`, bidirectional streaming), and multi-client `GrpcServer`.
 - **`tools/proto_gen.c3`**: Pure-C3 zero-dependency proto3 code generator producing tagged C3 0.8.x (`<name>_pb.c3`, `<name>_grpc.c3`) and ES module JS (`proto_gen.js`, compatible with both Node.js and `fastjs` without `BigInt` or `TextEncoder`).
 
@@ -67,8 +67,29 @@ Or inline at compile time with C3 `$exec` (requires `--trust=full`):
 $exec("tools/proto_gen.c3", { "path/to/schema.proto", "--c3-stdout=pb", "--no-header" });
 ```
 
+### TLS 1.3 / ALPN `"h2"` (opt-in `-D GRPC_TLS`)
+
+By default `grpc.c3l` is 100% pure C3 with zero native library dependencies (`h2c`). Pass `-D GRPC_TLS` (or add `"GRPC_TLS"` to `"features"` in `project.json`) to enable statically linked Mbed TLS 3.6.x (`lib/<target>/libgrpc_tls.a`) — `@link` pulls in `grpc_tls` automatically only when `GRPC_TLS` is enabled.
+
+`GrpcClient.connect_tls` verifies server certificates against OS root CAs (or a caller-supplied PEM bundle) and negotiates ALPN `"h2"` over TLS 1.3 (with TLS 1.2 fallback). `GrpcServer.init_tls` accepts non-blocking TLS connections using a server PEM certificate chain and private key.
+
+```c3
+GrpcClient client;
+client.connect_tls(mem, "game.example.org", 443, {
+	.ca_pem = optional_ca_pem, // omit to use system root CAs
+})!;
+defer client.free();
+```
+
+Rebuild the prebuilt static Mbed TLS archive for a target with:
+
+```bash
+native/build-mbedtls.sh [linux-x64|linux-aarch64|android-aarch64|macos-aarch64|macos-x64|windows-x64]
+```
+
 ### Run tests
 
 ```bash
-c3c test --test-noleak
+c3c test --test-noleak              # pure C3 (no TLS native lib needed)
+c3c test --test-noleak -D GRPC_TLS  # full suite including TLS 1.3 + ALPN h2
 ```

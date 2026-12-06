@@ -7,13 +7,27 @@
 	"test-sources": ["test/**", "tools/proto_gen.c3"],
 	"output": "build",
 	"opt": "O0",
+	"linker-search-paths": ["lib/linux-x64", "lib/linux-aarch64"],
 	"targets": {
 		"grpc": {
 			"type": "static-lib"
 		},
+		"grpc-tls": {
+			"type": "static-lib",
+			"features": ["GRPC_TLS"]
+		},
+		"grpc-macos": {
+			"type": "static-lib",
+			"linker-search-paths-override": ["lib/macos-aarch64"]
+		},
+		"grpc-macos-x64": {
+			"type": "static-lib",
+			"linker-search-paths-override": ["lib/macos-x64"]
+		},
 		"proto-gen": {
 			"type": "executable",
-			"sources-override": ["tools/proto_gen.c3"]
+			"sources-override": ["tools/proto_gen.c3"],
+			"linker-search-paths-override": []
 		}
 	}
 }

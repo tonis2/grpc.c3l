@@ -5,6 +5,7 @@
 	"langrev": "1",
 	"sources": ["src/**"],
 	"dependencies": [],
+	"linklib-dir": "lib",
 	"targets": {
 		"linux-x64": {},
 		"linux-aarch64": {},

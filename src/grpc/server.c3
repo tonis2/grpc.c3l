@@ -50,26 +50,30 @@ struct ServerStream @local
 	bool closed;
 }
 
-<* One accepted TCP client connection. Heap-allocated so &conn.tcp stays address-stable. *>
+<* One accepted TCP client connection. Heap-allocated so &conn.tcp and &conn.tls stay address-stable. *>
 struct ServerConn @local
 {
 	ConnId id;
 	TcpTransport tcp;
+	bool use_tls @feat(GRPC_TLS);
+	TlsTransport tls @feat(GRPC_TLS);
 	H2Conn h2;
 	List {ServerStream} streams;
 }
 
-<* Multi-client gRPC over HTTP/2 server. *>
+<* Multi-client gRPC over HTTP/2 server (cleartext h2c, or TLS 1.3/1.2 with `-D GRPC_TLS`). *>
 struct GrpcServer
 {
 	<* Owns listener routes, connection objects, and buffers. *>
 	Allocator allocator;
 	TcpListener listener;
+	<* Non-null when initialized with init_tls(); shared across accepted connections. *>
+	TlsConfig* tls_cfg @feat(GRPC_TLS);
 	ConnId next_conn_id;
 	uint max_message_size;
 	HashMap {String, UnaryHandler} unary_routes;
 	HashMap {String, BidiHandler} bidi_routes;
-	<* Heap-allocated active connections so &c.tcp never moves when the list grows. *>
+	<* Heap-allocated active connections so &c.tcp and &c.tls never move when the list grows. *>
 	List {ServerConn*} conns;
 }
 
@@ -87,6 +91,7 @@ struct GrpcServer
 *>
 fn void? GrpcServer.init(&self, Allocator allocator, String host, int port, int backlog = 64)
 {
+	*self = {};
 	self.allocator = allocator;
 	self.listener = transport::tcp_listen(host, port, backlog)!;
 	self.next_conn_id = 1;
@@ -94,6 +99,41 @@ fn void? GrpcServer.init(&self, Allocator allocator, String host, int port, int 
 	self.unary_routes.init(allocator);
 	self.bidi_routes.init(allocator);
 	self.conns.init(allocator);
+}
+
+<*
+ Start listening for TLS-encrypted gRPC over HTTP/2 connections on host:port. Call free() when done.
+
+ @param [&inout] allocator : "Owns server state, TLS configuration, and accepted connections"
+ @param [in] host : "Bind address (e.g. \"127.0.0.1\" or \"0.0.0.0\")"
+ @param port : "TCP port (0 selects an ephemeral port)"
+ @param tls_opts : "Server PEM certificate chain, private key, and ALPN options"
+ @param backlog : "OS TCP listen backlog"
+ @require host.len > 0 : "Host must not be empty"
+ @require port >= 0 && port <= 65535 : "Port out of range"
+ @require tls_opts.cert_pem.len > 0 : "Server certificate PEM must not be empty"
+ @require tls_opts.key_pem.len > 0 : "Server private key PEM must not be empty"
+
+ @return? transport::TLS_CONFIG_FAILED, transport::TLS_UNSUPPORTED, transport::LISTEN_FAILED, transport::IO_ERROR
+*>
+fn void? GrpcServer.init_tls(&self, Allocator allocator, String host, int port, TlsServerOptions tls_opts, int backlog = 64)
+{
+	$if $feat(GRPC_TLS):
+		TlsConfig* cfg = alloc::new(allocator, TlsConfig);
+		defer catch alloc::free(allocator, cfg);
+		cfg.init_server(tls_opts)!;
+		defer catch cfg.free();
+
+		self.init(allocator, host, port, backlog)!;
+		self.tls_cfg = cfg;
+	$else
+		(void)allocator;
+		(void)host;
+		(void)port;
+		(void)tls_opts;
+		(void)backlog;
+		return transport::TLS_UNSUPPORTED~;
+	$endif
 }
 
 <* Close the listener, disconnect all clients, and free server memory. *>
@@ -107,6 +147,14 @@ fn void GrpcServer.free(&self)
 	self.unary_routes.free();
 	self.bidi_routes.free();
 	self.listener.close();
+	$if $feat(GRPC_TLS):
+		if (self.tls_cfg != null)
+		{
+			self.tls_cfg.free();
+			alloc::free(self.allocator, self.tls_cfg);
+			self.tls_cfg = null;
+		}
+	$endif
 }
 
 <*
@@ -185,6 +233,12 @@ fn void destroy_server_conn(GrpcServer* srv, ServerConn* c, bool notify) @local
 	}
 	c.streams.free();
 	c.h2.free();
+	$if $feat(GRPC_TLS):
+		if (c.use_tls)
+		{
+			c.tls.free();
+		}
+	$endif
 	c.tcp.close();
 	alloc::free(srv.allocator, c);
 }
@@ -507,9 +561,28 @@ fn void accept_pending(GrpcServer* srv) @local
 		srv.next_conn_id = (ConnId)((ulong)srv.next_conn_id + 1);
 		c.tcp = tx;
 		c.streams.init(srv.allocator);
-		c.h2.init(srv.allocator, &c.tcp, SERVER);
+		$if $feat(GRPC_TLS):
+			if (srv.tls_cfg != null)
+			{
+				if (catch c.tls.init(srv.tls_cfg, &c.tcp))
+				{
+					c.streams.free();
+					c.tcp.close();
+					alloc::free(srv.allocator, c);
+					continue;
+				}
+				c.use_tls = true;
+				c.h2.init(srv.allocator, &c.tls, SERVER);
+			}
+			else
+			{
+				c.h2.init(srv.allocator, &c.tcp, SERVER);
+			}
+		$else
+			c.h2.init(srv.allocator, &c.tcp, SERVER);
+		$endif
 		srv.conns.push(c);
-		// Flush initial server SETTINGS immediately.
+		// Flush initial server SETTINGS (or advance TLS handshake) immediately.
 		(void)c.h2.pump();
 	}
 }
@@ -529,15 +602,20 @@ fn void GrpcServer.poll_once(&self, long timeout_ms = 10)
 	Poll[] polls = alloc::new_array(self.allocator, Poll, n_fds);
 	defer alloc::free(self.allocator, polls.ptr);
 
+	long poll_timeout = timeout_ms;
 	polls[0] = { .socket = self.listener.native_fd(), .events = PollSubscribe.ANY_READ };
 	foreach (i, c : self.conns)
 	{
 		PollSubscribe ev = PollSubscribe.ANY_READ;
 		if (c.h2.has_pending_write()) ev |= PollSubscribe.ANY_WRITE;
+		$if $feat(GRPC_TLS):
+			if (c.use_tls && c.tls.wants_write()) ev |= PollSubscribe.ANY_WRITE;
+			if (c.use_tls && c.tls.has_pending_read()) poll_timeout = 0;
+		$endif
 		polls[i + 1] = { .socket = c.tcp.native_fd(), .events = ev };
 	}
 
-	(void)net::poll_ms(polls, timeout_ms);
+	(void)net::poll_ms(polls, poll_timeout);
 
 	accept_pending(self);
 

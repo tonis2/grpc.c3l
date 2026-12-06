@@ -1,6 +1,15 @@
 build/
+headers/
 *.o
 *.a
+*.lib
+*.obj
+!**/libgrpc_tls.a
+!**/grpc_tls.lib
+native/*
+!native/*.sh
+!native/*.c
+!native/*.h
 .DS_Store
 __pycache__/
 *.pyc
