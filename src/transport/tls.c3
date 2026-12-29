@@ -7,6 +7,9 @@
 *>
 module grpc::transport;
 
+<* Enables static Mbed TLS 3.6.x transport (`-D GRPC_TLS`). *>
+$featdef GRPC_TLS;
+
 <* True when built with `-D GRPC_TLS` (statically linked Mbed TLS 3.6.x enabled). *>
 const bool TLS_ENABLED = $feat(GRPC_TLS);
 
