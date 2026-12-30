@@ -16,6 +16,7 @@
 #include "mbedtls/entropy.h"
 #include "mbedtls/error.h"
 #include "mbedtls/pk.h"
+#include "mbedtls/sha256.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/threading.h"
 #include "mbedtls/x509_crt.h"
@@ -571,6 +572,36 @@ const char *grpc_tls_get_version(GrpcTlsSession *s)
 {
 	if (!s) return NULL;
 	return mbedtls_ssl_get_version(&s->ssl);
+}
+
+int grpc_tls_peer_cert_sha256(GrpcTlsSession *s, unsigned char out[32])
+{
+	if (!s || !out) return GRPC_TLS_ERR_CONFIG;
+	const mbedtls_x509_crt *crt = mbedtls_ssl_get_peer_cert(&s->ssl);
+	if (!crt || !crt->raw.p || crt->raw.len == 0) return GRPC_TLS_ERR_CRYPTO;
+	int ret = mbedtls_sha256(crt->raw.p, crt->raw.len, out, 0);
+	return ret == 0 ? GRPC_TLS_OK : GRPC_TLS_ERR_CRYPTO;
+}
+
+int grpc_tls_cert_pem_sha256(const unsigned char *cert_pem, size_t cert_pem_len, unsigned char out[32])
+{
+	if (!cert_pem || cert_pem_len == 0 || !out) return GRPC_TLS_ERR_CONFIG;
+	size_t nul_len = 0;
+	unsigned char *copy = copy_nul_terminated(cert_pem, cert_pem_len, &nul_len);
+	if (!copy) return GRPC_TLS_ERR_ALLOC;
+
+	mbedtls_x509_crt crt;
+	mbedtls_x509_crt_init(&crt);
+	int ret = mbedtls_x509_crt_parse(&crt, copy, nul_len);
+	free(copy);
+	if (ret != 0 || !crt.raw.p || crt.raw.len == 0)
+	{
+		mbedtls_x509_crt_free(&crt);
+		return GRPC_TLS_ERR_CONFIG;
+	}
+	ret = mbedtls_sha256(crt.raw.p, crt.raw.len, out, 0);
+	mbedtls_x509_crt_free(&crt);
+	return ret == 0 ? GRPC_TLS_OK : GRPC_TLS_ERR_CRYPTO;
 }
 
 void grpc_tls_close_notify(GrpcTlsSession *s)

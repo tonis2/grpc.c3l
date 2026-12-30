@@ -70,4 +70,6 @@ extern fn CInt write(TlsSessionHandle s, char* buf, usz len, char* err_buf, usz 
 extern fn usz bytes_avail(TlsSessionHandle s) @cname("grpc_tls_bytes_avail");
 extern fn ZString get_alpn(TlsSessionHandle s) @cname("grpc_tls_get_alpn");
 extern fn ZString get_version(TlsSessionHandle s) @cname("grpc_tls_get_version");
+extern fn CInt peer_cert_sha256(TlsSessionHandle s, char* out) @cname("grpc_tls_peer_cert_sha256");
+extern fn CInt cert_pem_sha256(char* cert_pem, usz cert_pem_len, char* out) @cname("grpc_tls_cert_pem_sha256");
 extern fn void close_notify(TlsSessionHandle s) @cname("grpc_tls_close_notify");

@@ -276,6 +276,42 @@ fn String TlsTransport.version(&self)
 }
 
 <*
+ Return the SHA-256 digest of the peer's leaf DER certificate.
+
+ @return "32-byte SHA-256 certificate fingerprint"
+ @return? TLS_ERROR
+*>
+fn char[32]? TlsTransport.peer_cert_sha256(&self)
+{
+	if (!self.handshake_done || self.sess == null) return TLS_ERROR~;
+	char[32] out;
+	if (tls_c::peer_cert_sha256(self.sess, &out[0]) != tls_c::TlsCode.OK)
+	{
+		return TLS_ERROR~;
+	}
+	return out;
+}
+
+<*
+ Compute the SHA-256 digest of the leaf certificate in a PEM buffer.
+
+ @param [in] cert_pem : "PEM-encoded certificate (or chain; first certificate is hashed)"
+ @require cert_pem.len > 0 : "Certificate PEM must not be empty"
+
+ @return "32-byte SHA-256 certificate fingerprint"
+ @return? TLS_CONFIG_FAILED
+*>
+fn char[32]? cert_pem_sha256(String cert_pem)
+{
+	char[32] out;
+	if (tls_c::cert_pem_sha256(cert_pem.ptr, (usz)cert_pem.len, &out[0]) != tls_c::TlsCode.OK)
+	{
+		return TLS_CONFIG_FAILED~;
+	}
+	return out;
+}
+
+<*
  Advance the non-blocking TLS handshake one step.
 
  @return? WOULD_BLOCK, EOF, TLS_VERIFY_FAILED, TLS_ALPN_MISMATCH, TLS_HANDSHAKE_FAILED, CLOSED

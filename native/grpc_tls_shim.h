@@ -79,6 +79,12 @@ const char *grpc_tls_get_alpn(GrpcTlsSession *s);
 /* Negotiated TLS protocol version string (e.g. "TLSv1.3"). Valid while session is alive. */
 const char *grpc_tls_get_version(GrpcTlsSession *s);
 
+/* Compute the SHA-256 digest of the peer's leaf DER certificate. */
+int grpc_tls_peer_cert_sha256(GrpcTlsSession *s, unsigned char out[32]);
+
+/* Compute the SHA-256 digest of the first leaf certificate in a PEM buffer. */
+int grpc_tls_cert_pem_sha256(const unsigned char *cert_pem, size_t cert_pem_len, unsigned char out[32]);
+
 /* Best-effort TLS close_notify alert. */
 void grpc_tls_close_notify(GrpcTlsSession *s);
 

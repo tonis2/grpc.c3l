@@ -245,6 +245,20 @@ fn void tls_rejects_untrusted_and_wrong_hostname()
 	}, 3000)!!;
 	defer insecure_ok.free();
 	test::eq(insecure_ok.tls_version(), "TLSv1.3");
+
+	// 5. Direct TlsTransport peer fingerprint matches PEM leaf certificate fingerprint.
+	char[32] expected_fp = transport::cert_pem_sha256(tls_test_support::TEST_SRV_CERT_PEM)!!;
+	transport::TcpTransport tcp_fp = transport::tcp_connect("127.0.0.1", (int)port, 3000)!!;
+	defer tcp_fp.close();
+	transport::TlsConfig cfg_fp;
+	cfg_fp.init_client({ .insecure_skip_verify = true })!!;
+	defer cfg_fp.free();
+	transport::TlsTransport tls_fp;
+	tls_fp.init(&cfg_fp, &tcp_fp, "127.0.0.1")!!;
+	defer tls_fp.free();
+	tls_fp.handshake(3000)!!;
+	char[32] actual_fp = tls_fp.peer_cert_sha256()!!;
+	test::eq((String)actual_fp[..], (String)expected_fp[..]);
 }
 
 fn void tls_rejects_bad_config_and_plaintext_peer()
